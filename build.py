@@ -1263,6 +1263,40 @@ def parse_report(h, today):
     return None
 
 
+def parse_snownavi(h, today):
+    """スノーナビのスキー場ページのゲレンデレポート(見出し「2026.11.24 260cm / 晴」と表の「260cm (+3cm)」)。
+    3日より古い報告(運行期間の外など)や読めないときは None"""
+    t = re.sub(r"\s+", " ", re.sub(r"<(script|style)[^>]*>.*?</\1>|<[^>]+>", " ", h, flags=re.S)).replace("&nbsp;", " ")
+    m = re.search(r"(\d{4})\.(\d{1,2})\.(\d{1,2}) ?(\d+) ?cm ?/ ?([^\s/]+)", t)
+    if not m:
+        return None
+    day = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    if not 0 <= (today - day).days <= 3:
+        return None
+    diff = re.search(m.group(4) + r" ?cm ?\( ?([+\-−]?\d+) ?cm ?\)", t)
+    return {"date": day.isoformat(), "depth": int(m.group(4)),
+            "diff": int(diff.group(1).replace("−", "-")) if diff else None,
+            "quality": m.group(5), "state": None, "src": "スノーナビ"}
+
+
+ROBOTS = {}
+
+
+def robots_ok(url):
+    """robots.txt で取ってよいか(読めなければ取らない)"""
+    import urllib.robotparser
+    host = "/".join(url.split("/")[:3])
+    if host not in ROBOTS:
+        rp = urllib.robotparser.RobotFileParser(host + "/robots.txt")
+        try:
+            rp.read()
+        except Exception as ex:
+            print(f"robots.txt が読めないので取らない({host}): {type(ex).__name__}")
+            rp = None
+        ROBOTS[host] = rp
+    return bool(ROBOTS[host]) and ROBOTS[host].can_fetch("Mozilla/5.0", url)
+
+
 def attach_report(ski):
     """スキー場が報告したゲレンデの積雪深・雪質・ゲレンデ状況(SURF&SNOW の積雪情報)を s["report"] に付ける。
     取り直すのは朝・昼の更新のときだけで、ほかの回は公開中のサイトの snow_report.json(前回の値)を使う"""
@@ -1283,6 +1317,27 @@ def attach_report(ski):
             except Exception as ex:
                 print(f"積雪情報の取得に失敗({rid}): {type(ex).__name__}")
             time.sleep(1)
+    # スノーナビ(立山室堂など SURF&SNOW にないところ)は、その日にまだ取っていなければ取る。
+    # スノーボードのシーズンオフ(1日1回6時)でも毎日取り直すため、REPORT_HOURS とは別にする
+    for s in ski:
+        src = s.get("report_src", "")
+        if not src.startswith("snownavi:"):
+            continue
+        rids[s["name"]] = src
+        if (data.get(src) or {}).get("fetched") == now.date().isoformat():
+            continue
+        url = f"https://www.snownavi.com/ski/{src[9:]}"
+        if not robots_ok(url):
+            print(f"robots.txt で取れない: {url}")
+            continue
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            rp = parse_snownavi(urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "ignore"), now.date())
+            data[src] = rp and {**rp, "fetched": now.date().isoformat()}
+            print(f"積雪情報(スノーナビ {s['name']}): {rp}")
+        except Exception as ex:
+            print(f"積雪情報の取得に失敗({src}): {type(ex).__name__}")
+        time.sleep(1)
     for s in ski:
         s["report"] = data.get(rids[s["name"]])
     OUT.mkdir(exist_ok=True)
@@ -1670,10 +1725,10 @@ def ski_detail(s, with_map=True, simple=False):
     obs = ""
     if rp:                      # スキー場が報告したゲレンデの積雪(SURF&SNOW)。報告のない日は出さない
         when = date.fromisoformat(rp["date"])
-        obs = (f"<p class='obs'>ゲレンデ積雪:<b>{rp['depth']}cm</b>"
+        obs = (f"<p class='obs'>{'室堂の積雪' if s.get('bc') else 'ゲレンデ積雪'}:<b>{rp['depth']}cm</b>"
                + (f"(前日比{rp['diff']:+d}cm)" if rp["diff"] is not None else "")
                + "".join(f"・{e(x)}" for x in (rp["quality"], rp["state"]) if x)
-               + f" <small class='muted'>{when.month}/{when.day}時点</small></p>")
+               + f" <small class='muted'>{when.month}/{when.day}時点" + (f"・{e(rp['src'])}" if rp.get("src") else "") + "</small></p>")
     # 文字(注意報・紹介・営業時間・標高・積雪の観測)をまとめて上に、ボタン(お気に入り登録が先頭)をその下の1か所に
     buttons = f"<div class='btnrow'>{star('s', s)} {ski_info(s)}{link}</div>" if with_map else ""
     return (f"{alert_box(s)}{obs}"
@@ -1723,7 +1778,7 @@ def ski_page(ski):
 <li>積雪: 朝9時に積もっている雪の深さの予報(気象モデルの推定。実際の積雪と大きく違うことがあります)</li>
 <li>🌅 早朝営業: 平日か休日の営業開始が7時台以前のスキー場。🌙 ナイター: ナイター営業のあるスキー場(どちらもウェザーニュースの営業時間から。特定日だけのものも含みます)</li>
 <li>📷 ライブカメラ: スキー場の公式サイトが載せているカメラです(公式にないスキー場はウェザーニュースのカメラ)</li>
-<li>ゲレンデ積雪: スキー場が報告した積雪深(平均)・前日比・雪質・ゲレンデ状況で、<a href='https://surfsnow.jp/'>SURF&amp;SNOW</a> の積雪情報から朝・昼に取得しています。報告がないスキー場・日は表示しません</li>
+<li>ゲレンデ積雪: スキー場が報告した積雪深(平均)・前日比・雪質・ゲレンデ状況で、<a href='https://surfsnow.jp/'>SURF&amp;SNOW</a> の積雪情報から朝・昼に取得しています。報告がないスキー場・日は表示しません。立山室堂は <a href='https://www.snownavi.com/ski/65114'>スノーナビ</a> のゲレンデレポート(積雪・前日比・天候)を1日1回取得し、立山黒部アルペンルートの運行期間(4月中旬〜11月末)だけ表示します</li>
 <li><span class='tag'>パウダー期待</span> 上部の新雪と最高気温が、地域ごとの基準を満たす日です(北海道 15cm以上・-5℃以下、東北・関東・新潟・長野 15cm以上・-3℃以下、北陸・東海 10cm以上・-2℃以下、近畿・中国・四国・九州 5cm以上・-1℃以下)。雪の少ない地域でも「その地域にしては良い雪」の日が分かるようにしています。「❄️パウダー期待」のボタンで、7日間のうちにパウダー期待の日があるスキー場だけに絞り込めます</li>
 <li>🧊 アイスバーン注意: 前日に上部で雨が降ったか0℃を超え、夜〜朝の上部の最低気温が-2℃以下で、新雪が3cm未満の日(湿った雪が凍って硬くなりやすい)</li>
 <li>体感温度: 上部の気温と風速から求めた、8〜16時で最も低い値。平均風速には風向(風が吹いてくる方角)も表示しています</li>
@@ -2711,7 +2766,7 @@ def reuse_genre(g):
 
 # ページ下の注意とデータの出典(トップページには出さない)
 FOOTER = """<footer>予報は目安です。登山・海に出る前に、気象庁の警報・注意報と現地の情報を必ず確認してください。<br>
-気象データ: <a href="https://open-meteo.com/">Open-Meteo.com</a>(<a href="https://creativecommons.org/licenses/by/4.0/deed.ja">CC BY 4.0</a>) · ゲレンデ積雪: SURF&amp;SNOW · リフトの位置: © OpenStreetMap contributors ·
+気象データ: <a href="https://open-meteo.com/">Open-Meteo.com</a>(<a href="https://creativecommons.org/licenses/by/4.0/deed.ja">CC BY 4.0</a>) · ゲレンデ積雪: SURF&amp;SNOW・スノーナビ · リフトの位置: © OpenStreetMap contributors ·
 山の一覧・座標: Wikipedia「日本百名山」「花の百名山」、Wikidata、ヤマレコ「関西百名山」、YAMAP MAGAZINE「花の百名山」 · 花の写真: Wikimedia Commons、iNaturalist(撮影者・ライセンスは各写真の下)</footer>"""
 
 GENRE_CLASS = {"mountains.html": "g-mt", "snow.html": "g-snow", "surf.html": "g-surf"}
