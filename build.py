@@ -57,12 +57,22 @@ def fetch(url, params, retries=3):
             print(f"  取得に失敗({i + 1}回目): {why}")
             if i == retries - 1:
                 raise
-            # 回数の上限(429: 1分あたり等)のときは、上限が戻るまで長めに待つ。呼び出し回数は増えない(断られた分を後でやり直すだけ)
-            time.sleep(70 * (i + 1) if getattr(ex, "code", None) == 429 else 10 * (i + 1))
+            # 待つ長さは失敗の理由で変える。回数の上限(429)のときは上限が戻るまで長めに待つ。
+            # 過負荷(503・JSONでない応答)のときも、収まるまで数分かかることがあるので長めに待つ。
+            # どちらも呼び出し回数は増えない(断られた分を後でやり直すだけ)
+            code = getattr(ex, "code", None)
+            if code == 429:
+                wait = 70 * (i + 1)
+            elif code == 503 or isinstance(ex, json.JSONDecodeError):
+                wait = 30 * (i + 1)
+            else:
+                wait = 10 * (i + 1)
+            time.sleep(wait)
 
 
 def forecast(points, **params):
-    """points: [(緯度, 経度, 標高)]。50地点ずつまとめて取得する"""
+    """points: [(緯度, 経度, 標高)]。50地点ずつまとめて取得する。
+    リトライは5回にする(過負荷が数分続いても、その間に回復すれば拾えるように)"""
     out = []
     for i in range(0, len(points), 50):
         chunk = points[i:i + 50]
@@ -71,7 +81,7 @@ def forecast(points, **params):
                 "latitude": ",".join(str(p[0]) for p in chunk),
                 "longitude": ",".join(str(p[1]) for p in chunk),
                 "elevation": ",".join(str(p[2]) for p in chunk),
-                "timezone": "Asia/Tokyo", "wind_speed_unit": "ms", "forecast_days": DAYS, **params})
+                "timezone": "Asia/Tokyo", "wind_speed_unit": "ms", "forecast_days": DAYS, **params}, retries=5)
         except Exception as ex:        # 取得できなかった地点は表示しない
             print(f"天気の取得に失敗({len(chunk)}地点): {type(ex).__name__}")
             out += [None] * len(chunk)
