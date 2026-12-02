@@ -1251,7 +1251,7 @@ def mountains_page(mts):
 
 # ---------------------------------------------------------------- スノーボード
 SITE_URL = "https://gelny7-cell.github.io/weather-site/"
-REPORT_HOURS = (9, 13)      # SURF&SNOW の積雪情報を取り直す更新(日本時間の時)。スキー場の報告は1日1〜2回のため
+REPORT_MAX_AGE = 6          # SURF&SNOW の積雪情報を取り直す間隔(時間)。実行時刻ではなく前回の取得からの経過で決める(定期実行は遅れるため)
 
 
 def parse_report(h, today):
@@ -1309,26 +1309,42 @@ def robots_ok(url):
 
 def attach_report(ski):
     """スキー場が報告したゲレンデの積雪深・雪質・ゲレンデ状況(SURF&SNOW の積雪情報)を s["report"] に付ける。
-    取り直すのは朝・昼の更新のときだけで、ほかの回は公開中のサイトの snow_report.json(前回の値)を使う"""
+    取り直すのは前回の取得から REPORT_MAX_AGE 時間以上たった回だけで、ほかの回は公開中のサイトの snow_report.json(前回の値)を使う。
+    実行時刻(何時台か)で決めると、定期実行の遅れで取り直しの回が来ないまま古くなるため(2026-11-25〜12-02、9時台・13時台の実行がなく凍結)、経過時間で決める"""
     rids = {s["name"]: s.get("spec", {}).get("src", "")[9:] for s in ski}
     now = datetime.now(JST)
-    data = None
-    if now.hour not in REPORT_HOURS:
+    prev = None
+    try:
+        prev = fetch(SITE_URL + "snow_report.json", {})[0]
+    except Exception as ex:
+        print(f"前回の積雪情報の取得に失敗: {type(ex).__name__}")
+    last = None
+    if isinstance(prev, dict) and prev.get("_fetched"):
         try:
-            data = fetch(SITE_URL + "snow_report.json", {})[0]
-        except Exception as ex:
-            print(f"前回の積雪情報の取得に失敗: {type(ex).__name__}")
-    if data is None:
+            last = datetime.fromisoformat(prev["_fetched"])
+        except ValueError:
+            last = None
+    if prev is not None and last is not None and now - last < timedelta(hours=REPORT_MAX_AGE):
+        data = prev
+    else:
         data = {}
+        got = 0
         for rid in sorted({r for r in rids.values() if r}):
             try:
                 req = urllib.request.Request(f"https://surfsnow.jp/guide/htm/{rid}we.htm", headers={"User-Agent": "Mozilla/5.0"})
                 data[rid] = parse_report(urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "ignore"), now.date())
+                got += 1
             except Exception as ex:
                 print(f"積雪情報の取得に失敗({rid}): {type(ex).__name__}")
+                if prev and prev.get(rid):
+                    data[rid] = prev[rid]      # 取れなかったスキー場は前回の値を残す(消さない)
             time.sleep(1)
+        if got:
+            data["_fetched"] = now.isoformat(timespec="seconds")
+        elif prev is not None:
+            data = prev      # 全部取れなかったら前回のままにする(次の回で取り直す)
     # スノーナビ(立山室堂など SURF&SNOW にないところ)は、その日にまだ取っていなければ取る。
-    # スノーボードのシーズンオフ(1日1回6時)でも毎日取り直すため、REPORT_HOURS とは別にする
+    # スノーボードのシーズンオフ(1日1回6時)でも毎日取り直すため、上の取り直しとは別にする
     for s in ski:
         src = s.get("report_src", "")
         if not src.startswith("snownavi:"):
@@ -1788,7 +1804,7 @@ def ski_page(ski):
 <li>積雪: 朝9時に積もっている雪の深さの予報(気象モデルの推定。実際の積雪と大きく違うことがあります)</li>
 <li>🌅 早朝営業: 平日か休日の営業開始が7時台以前のスキー場。🌙 ナイター: ナイター営業のあるスキー場(どちらもウェザーニュースの営業時間から。特定日だけのものも含みます)</li>
 <li>📷 ライブカメラ: スキー場の公式サイトが載せているカメラです(公式にないスキー場はウェザーニュースのカメラ)</li>
-<li>ゲレンデ積雪: スキー場が報告した積雪深(平均)・前日比・雪質・ゲレンデ状況で、<a href='https://surfsnow.jp/'>SURF&amp;SNOW</a> の積雪情報から朝・昼に取得しています。報告がないスキー場・日は表示しません。立山室堂は <a href='https://www.snownavi.com/ski/65114'>スノーナビ</a> のゲレンデレポート(積雪・前日比・天候)を1日1回取得し、立山黒部アルペンルートの運行期間(4月中旬〜11月末)だけ表示します</li>
+<li>ゲレンデ積雪: スキー場が報告した積雪深(平均)・前日比・雪質・ゲレンデ状況で、<a href='https://surfsnow.jp/'>SURF&amp;SNOW</a> の積雪情報から1日数回取得しています。報告がないスキー場・日は表示しません。立山室堂は <a href='https://www.snownavi.com/ski/65114'>スノーナビ</a> のゲレンデレポート(積雪・前日比・天候)を1日1回取得し、立山黒部アルペンルートの運行期間(4月中旬〜11月末)だけ表示します</li>
 <li><span class='tag'>パウダー期待</span> 上部の新雪と最高気温が、地域ごとの基準を満たす日です(北海道 15cm以上・-5℃以下、東北・関東・新潟・長野 15cm以上・-3℃以下、北陸・東海 10cm以上・-2℃以下、近畿・中国・四国・九州 5cm以上・-1℃以下)。雪の少ない地域でも「その地域にしては良い雪」の日が分かるようにしています。「❄️パウダー期待」のボタンで、7日間のうちにパウダー期待の日があるスキー場だけに絞り込めます</li>
 <li>🧊 アイスバーン注意: 前日に上部で雨が降ったか0℃を超え、夜〜朝の上部の最低気温が-2℃以下で、新雪が3cm未満の日(湿った雪が凍って硬くなりやすい)</li>
 <li>体感温度: 上部の気温と風速から求めた、8〜16時で最も低い値。平均風速には風向(風が吹いてくる方角)も表示しています</li>
