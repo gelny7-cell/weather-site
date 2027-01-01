@@ -41,6 +41,8 @@ LIFTS = [
     {"id": "hirugano", "name": "ひるがの高原スキー場", "url": "https://www.hiruganokogen.com/condition/", "mode": "board"},
     {"id": "tsugaike", "name": "栂池高原スキー場", "url": "https://www.tsugaike.gr.jp/", "mode": "top"},
     {"id": "jam-katsuyama", "name": "JAM福井勝山マウンテンリゾート", "url": "https://jamresort.jp/activity-white/condition/", "mode": "board"},
+    {"id": "okuibuki", "name": "グランスノー奥伊吹", "url": "https://www.okuibuki.co.jp/gelande/", "mode": "board"},
+    {"id": "biwako-valley", "name": "びわ湖バレイ", "url": "https://www.biwako-valley.com/winter/", "mode": "board"},
     # 対象外(公式に静的取得できる運行ボードがない): 白馬岩岳スノーフィールド(JS描画)、
     # 白馬五竜スキー場(ランディングのみ)、Hakuba47(ボードが見当たらない)、
     # 白馬八方尾根スキー場(ボードが地図ウィジェットで状態がテキストにない)。詳細は history/README.md
@@ -54,9 +56,11 @@ ROBOTS = {}
 def robots_ok(url):
     host = "/".join(url.split("/")[:3])
     if host not in ROBOTS:
-        rp = urllib.robotparser.RobotFileParser(host + "/robots.txt")
-        try:
-            rp.read()
+        rp = urllib.robotparser.RobotFileParser()
+        try:      # rp.read() はデフォルトUAで 403 を返すサイトがあるため、自前UAで取って parse する
+            req = urllib.request.Request(host + "/robots.txt", headers=UA)
+            lines = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "ignore").splitlines()
+            rp.parse(lines)
         except Exception:
             rp = None
         ROBOTS[host] = rp
@@ -129,6 +133,8 @@ STATIONS = {
     "52221": {"name": "長滝", "alt": 435, "resorts": ["高鷲スノーパーク", "ダイナランド", "鷲ヶ岳スキー場", "ウイングヒルズ白鳥リゾート", "ホワイトピアたかす", "ひるがの高原スキー場"]},
     "48141": {"name": "白馬", "alt": 701, "resorts": ["白馬岩岳スノーフィールド", "白馬八方尾根スキー場", "栂池高原スキー場", "白馬五竜スキー場", "Hakuba47"]},
     "57082": {"name": "勝山", "alt": 197, "resorts": ["JAM福井勝山マウンテンリゾート"]},
+    "60102": {"name": "米原", "alt": 147, "resorts": ["グランスノー奥伊吹"]},
+    "60116": {"name": "南小松", "alt": 89, "resorts": ["びわ湖バレイ"]},
 }
 DIRS = ["北北東", "北東", "東北東", "東", "東南東", "南東", "南南東", "南", "南南西", "南西", "西南西", "西", "西北西", "北西", "北北西", "北"]
 
